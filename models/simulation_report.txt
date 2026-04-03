@@ -1,0 +1,56 @@
+
+================================================================================
+EV CHARGING STATION ENERGY MANAGEMENT SYSTEM - SIMULATION REPORT
+================================================================================
+
+SYSTEM CONFIGURATION
+--------------------
+PV System:        200 kWp (scaling factor: 0.01)
+BESS:             500 kWh / 250 kW
+EV Station:       200 kW (scaling factor: 0.5)
+
+MPC PARAMETERS
+--------------
+Prediction Horizon:  24 steps (6.0 hours)
+Control Horizon:     8 steps (2.0 hours)
+Time Step:           15 minutes
+
+Optimization Weights:
+  - Cost Minimization:    0.6
+  - Peak Shaving:         0.2
+  - Battery Degradation:  0.1
+  - Renewable Utilization: 0.1
+
+SIMULATION RESULTS (7 Days)
+---------------------------
+                          MPC            Baseline        Improvement
+Total Cost (Rs.)             180536.53      188564.07       8027.54 (4.3%)
+Grid Import (kWh)              32792.9        31456.3
+Grid Export (kWh)               1219.5          174.0
+PV Generation (kWh)            11436.1        11436.1
+EV Consumption (kWh)           42718.4        42718.4
+
+ANNUAL PROJECTIONS
+------------------
+Weekly Savings:     Rs. 8027.54
+Monthly Savings:    Rs. 34759.27
+Annual Savings:     Rs. 417432.32
+
+MPC STRATEGY ANALYSIS
+---------------------
+Off-peak (00-05): Avg battery charging at 50.5 kW
+Peak (07-09):     Avg battery discharging at 129.4 kW
+Peak (16-21):     Avg battery discharging at 52.3 kW
+Midday (10-14):   PV-powered charging at 38.6 kW
+
+KEY FINDINGS
+------------
+1. MPC achieves 4.3% cost reduction through optimal battery scheduling
+2. Battery charges during off-peak (night) and high PV (midday) periods
+3. Battery discharges during peak pricing periods (7-9h, 16-21h)
+4. Grid export enabled by MPC: 1219.5 kWh (revenue generation)
+5. LSTM predictions enable proactive 6-hour ahead energy management
+
+================================================================================
+Generated: 2026-04-03 17:37:25
+================================================================================
