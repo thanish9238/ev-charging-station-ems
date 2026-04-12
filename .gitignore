@@ -74,18 +74,11 @@ venv.bak/
 .DS_Store
 Thumbs.db
 
-# Project specific - only exclude large model weights
-*.pkl
-*.pth
+# Project specific
+# NOTE: We commit trained model/scaler binaries so the repo is fully reproducible.
+# (If your push fails due to size limits, re-add these patterns or use Git LFS.)
 
-# Keep visualization images - don't ignore these
-# models/*.png  <- KEEPING these
-# models/*.txt  <- KEEPING these
-
-# Large files (keep structure but not weights)
-# Uncomment if you want to track model files:
-# !models/pv_lstm_model.pth
-# !models/ev_lstm_model.pth
+# Keep visualization images (tracked)
 
 # Temporary files
 *.tmp

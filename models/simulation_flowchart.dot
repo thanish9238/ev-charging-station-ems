@@ -1,0 +1,44 @@
+digraph SimulationFlow {
+  rankdir=TB;
+  graph [fontname="Segoe UI", fontsize=12, labelloc="t", label="EV Charging Station EMS Simulation Flow (LSTM + MPC)"];
+  node  [shape=box, style="rounded,filled", fillcolor="#F7F7F7", fontname="Segoe UI", fontsize=11];
+  edge  [fontname="Segoe UI", fontsize=10, color="#444444"];
+
+  start [shape=oval, fillcolor="#E8F4FF", label="Start: run_simulation.py\n(args: total-days, case-days, skip-days, continuous, outdir)"];
+
+  load_models [label="Load trained LSTM models + scalers\n(pv_lstm_model.pth, ev_lstm_model.pth, *_scalers.pkl)\nIf missing -> fallback to simplified prediction"];
+
+  prep_data [label="Prepare simulation data\n- Load PV dataset -> scale -> timestamps + pv_power_kw\n- Load EV sessions -> aggregate to 15-min -> ev_demand_kw\n- Slice windows\n  PV: pv_start_day (default 0)\n  EV: ev_base_index + skip-days*steps_per_day"];
+
+  validate_windows [shape=diamond, fillcolor="#FFF3E0", label="Enough PV/EV samples\nfor total-days * 96 steps?"];
+  error_stop [shape=octagon, fillcolor="#FFE8E8", label="Stop with helpful error\n(max pv_start_day / adjust skip-days)"];
+
+  build_preds [label="Build prediction series (walk-forward)\nFor each time step i >= seq_len:\n- Build last seq_len feature window\n- Scale -> LSTM predict -> inverse scale\nOutputs: pv_pred_series, ev_pred_series\n(If no models -> None)"];
+
+  choose_mode [shape=diamond, fillcolor="#FFF3E0", label="continuous?\n(one 28-day run vs 4 independent 7-day cases)"];
+
+  loop_cases [label="For each case k (7 days):\n- Select PV/EV segments\n- Select prediction segments (if available)"];
+
+  run_mpc [label="Run MPC simulation (EnergyManagementSystem)\nFor each 15-min step:\n- Get horizon predictions from pred_series slice\n- Anchor first step with actual PV/EV\n- MPC optimize (SLSQP, warm-start) -> P_bess\n- Apply: update SOC, compute grid power, compute cost\n- Log: predicted(t+1), control, grid, SOC, strategy_tag"];
+
+  run_base [label="Run baseline simulation\n(no battery): p_grid = p_ev - p_pv\nCompute TOU cost"];
+
+  export [label="Export per-case outputs to models\\cases\\case_XX\\\n- results.csv (MPC + baseline columns)\n- summary.json (totals, savings, strategy counts)\n- plots.png (4-panel signals/control/SOC)\n- cost.png (step + cumulative cost)"];
+
+  done [shape=oval, fillcolor="#E8FFE8", label="Done: 4 case folders written"];
+
+  start -> load_models -> prep_data -> validate_windows;
+  validate_windows -> build_preds [label="yes"];
+  validate_windows -> error_stop [label="no"];
+
+  build_preds -> choose_mode;
+  choose_mode -> loop_cases [label="no (default): independent cases"];
+  choose_mode -> run_mpc [label="yes: run once then split"];
+
+  loop_cases -> run_mpc -> run_base -> export;
+  export -> done;
+
+  // Continuous branch
+  run_mpc -> run_base [style=dashed, label="continuous run"];
+  run_base -> export  [style=dashed, label="split into cases"];
+}

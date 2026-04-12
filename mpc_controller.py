@@ -124,6 +124,9 @@ class MPCController:
         
         # Pricing
         self.pricing = GRID_CONFIG["pricing"]
+
+        # Warm-start buffer for faster repeated optimization
+        self._u_prev = np.zeros(self.Nc)
         
     def get_electricity_price(self, hour, price_type="buy"):
         """Get electricity price for a given hour"""
@@ -247,8 +250,11 @@ class MPCController:
         Returns:
             dict with optimal control inputs and predicted trajectory
         """
-        # Initial guess: zero battery power
-        u0 = np.zeros(self.Nc)
+        # Initial guess: warm-start from previous solution (shifted)
+        if getattr(self, '_u_prev', None) is None or len(self._u_prev) != self.Nc:
+            u0 = np.zeros(self.Nc)
+        else:
+            u0 = np.r_[self._u_prev[1:], self._u_prev[-1]]
         
         # Bounds for battery power
         bounds = [(-self.P_bess_max, self.P_bess_max)] * self.Nc
@@ -284,6 +290,7 @@ class MPCController:
         
         # Extract optimal solution
         P_bess_opt = result.x
+        self._u_prev = P_bess_opt.copy()
         
         # Calculate optimal trajectories
         P_bess_full = np.zeros(self.Np)
@@ -338,121 +345,196 @@ class MPCController:
 
 
 class EnergyManagementSystem:
-    """
-    Complete Energy Management System integrating:
-    - LSTM predictions for PV and EV demand
-    - MPC controller for optimal dispatch
-    - Real-time simulation
-    """
-    
-    def __init__(self, pv_model=None, ev_model=None):
+    """Energy Management System integrating prediction + MPC dispatch."""
+
+    def __init__(self, pv_model=None, ev_model=None, pv_pred_series=None, ev_pred_series=None):
         self.mpc = MPCController()
         self.model = StateSpaceModel()
+
+        # Optional trained models (not used directly unless you add online inference)
         self.pv_model = pv_model
         self.ev_model = ev_model
+
+        # Optional precomputed prediction series aligned to simulation timesteps.
+        # If provided, predict_* will slice from these series (introduces realistic fluctuations).
+        self.pv_pred_series = pv_pred_series
+        self.ev_pred_series = ev_pred_series
         
         # System state
         self.soc = BESS_CONFIG["initial_soc"]  # 0.5
         self.time_step = 0
         
         # History for logging
+        # Keep this "flat" (lists of scalars) so it can be exported easily to CSV.
         self.history = {
             'time': [],
+            'hour': [],
+            'soc_prev': [],
             'soc': [],
             'p_bess': [],
             'p_grid': [],
+            'p_grid_plan': [],
+            'soc_plan_next': [],
             'p_pv': [],
             'p_ev': [],
+            'pv_pred_next': [],
+            'ev_pred_next': [],
+            'pv_pred_mean': [],
+            'ev_pred_mean': [],
+            'pv_used_kw': [],
+            'pv_spill_kw': [],
+            'price_buy': [],
+            'price_sell': [],
+            'price_applied': [],
+            'strategy_tag': [],
+            'mpc_success': [],
+            'mpc_message': [],
             'cost': [],
-            'hour': []
         }
     
     def predict_pv(self, current_data, horizon=24):
-        """Generate PV predictions using LSTM or simple model"""
-        if self.pv_model is not None:
-            # Use LSTM model
-            predictions = []
-            # Implementation depends on model interface
-            pass
-        else:
-            # Simple sinusoidal model for PV
-            hours = np.arange(horizon) * 0.25 + (self.time_step * 0.25) % 24
-            # PV peaks at noon, zero at night
-            predictions = np.maximum(0, 150 * np.sin(np.pi * (hours - 6) / 12))
-            predictions = np.where((hours >= 6) & (hours <= 18), predictions, 0)
-        
+        """Return PV predictions for the next `horizon` steps.
+
+        If `pv_pred_series` is provided, slice from it; otherwise fall back to a simple model.
+        """
+        if self.pv_pred_series is not None:
+            start = self.time_step
+            end = start + horizon
+            series = np.asarray(self.pv_pred_series, dtype=float)
+            if start >= len(series):
+                return np.full(horizon, series[-1] if len(series) else 0.0, dtype=float)
+            chunk = series[start:min(end, len(series))]
+            if len(chunk) < horizon:
+                pad_val = float(chunk[-1]) if len(chunk) else float(series[-1])
+                chunk = np.r_[chunk, np.full(horizon - len(chunk), pad_val)]
+            return chunk
+
+        # Simple sinusoidal fallback
+        hours = np.arange(horizon) * self.mpc.dt + (self.time_step * self.mpc.dt) % 24
+        predictions = np.maximum(0, 150 * np.sin(np.pi * (hours - 6) / 12))
+        predictions = np.where((hours >= 6) & (hours <= 18), predictions, 0)
         return predictions
     
     def predict_ev(self, current_data, horizon=24):
-        """Generate EV demand predictions using LSTM or simple model"""
-        if self.ev_model is not None:
-            # Use LSTM model
-            pass
-        else:
-            # Simple pattern model for EV demand
-            hours = np.arange(horizon) * 0.25 + (self.time_step * 0.25) % 24
-            # EV demand pattern: morning and evening peaks
-            base = 200  # Base load
-            morning_peak = 150 * np.exp(-((hours - 8) ** 2) / 8)
-            evening_peak = 200 * np.exp(-((hours - 18) ** 2) / 8)
-            predictions = base + morning_peak + evening_peak
-        
-        return predictions
+        """Return EV demand predictions for the next `horizon` steps.
+
+        If `ev_pred_series` is provided, slice from it; otherwise fall back to a simple model.
+        """
+        if self.ev_pred_series is not None:
+            start = self.time_step
+            end = start + horizon
+            series = np.asarray(self.ev_pred_series, dtype=float)
+            if start >= len(series):
+                return np.full(horizon, series[-1] if len(series) else 0.0, dtype=float)
+            chunk = series[start:min(end, len(series))]
+            if len(chunk) < horizon:
+                pad_val = float(chunk[-1]) if len(chunk) else float(series[-1])
+                chunk = np.r_[chunk, np.full(horizon - len(chunk), pad_val)]
+            return chunk
+
+        # Simple fallback
+        hours = np.arange(horizon) * self.mpc.dt + (self.time_step * self.mpc.dt) % 24
+        base = 200
+        morning_peak = 150 * np.exp(-((hours - 8) ** 2) / 8)
+        evening_peak = 200 * np.exp(-((hours - 18) ** 2) / 8)
+        return base + morning_peak + evening_peak
     
     def simulate_step(self, p_pv_actual, p_ev_actual):
-        """
-        Simulate one time step with actual values
-        
-        Args:
-            p_pv_actual: Actual PV generation [kW]
-            p_ev_actual: Actual EV demand [kW]
-        """
+        """Simulate one 15-minute step using actual PV/EV values."""
         # Current hour
-        hour = (self.time_step * 0.25) % 24
-        
-        # Get predictions for MPC
-        p_pv_pred = self.predict_pv(None)
-        p_ev_pred = self.predict_ev(None)
-        
-        # Replace first prediction with actual
+        hour = (self.time_step * self.mpc.dt) % 24
+        soc_before = self.soc
+
+        # Get predictions for MPC (horizon aligned to controller Np)
+        p_pv_pred = self.predict_pv(None, horizon=self.mpc.Np)
+        p_ev_pred = self.predict_ev(None, horizon=self.mpc.Np)
+
+        pv_pred_next = float(p_pv_pred[1]) if len(p_pv_pred) > 1 else np.nan
+        ev_pred_next = float(p_ev_pred[1]) if len(p_ev_pred) > 1 else np.nan
+
+        # Replace first prediction with actual so the optimizer is anchored to reality at k=0
         p_pv_pred[0] = p_pv_actual
         p_ev_pred[0] = p_ev_actual
-        
+
         # Run MPC
-        mpc_result = self.mpc.step(self.soc, p_pv_pred, p_ev_pred, hour)
-        
+        mpc_step = self.mpc.step(self.soc, p_pv_pred, p_ev_pred, hour)
+        full = mpc_step.get('full_result', {})
+
         # Apply control action
-        p_bess = mpc_result['P_bess']
-        p_grid = self.model.get_required_grid_power(p_pv_actual, p_ev_actual, p_bess)
-        
+        p_bess = float(mpc_step['P_bess'])
+        p_grid = float(self.model.get_required_grid_power(p_pv_actual, p_ev_actual, p_bess))
+
         # Update SOC
-        self.soc = self.model.soc_dynamics(self.soc, p_bess)
-        
-        # Calculate cost
+        self.soc = float(self.model.soc_dynamics(self.soc, p_bess))
+
+        # Prices
+        price_buy = float(self.mpc.get_electricity_price(hour, "buy"))
+        price_sell = float(self.mpc.get_electricity_price(hour, "sell"))
+
+        # Cost
         if p_grid > 0:
-            cost = self.mpc.get_electricity_price(hour, "buy") * p_grid * 0.25
+            price_applied = price_buy
+            cost = price_buy * p_grid * self.mpc.dt
         else:
-            cost = -self.mpc.get_electricity_price(hour, "sell") * abs(p_grid) * 0.25
-        
+            price_applied = price_sell
+            cost = -price_sell * abs(p_grid) * self.mpc.dt
+
+        # Simple PV accounting (for interpretation)
+        pv_used_kw = min(p_pv_actual, p_ev_actual + max(0.0, p_bess))
+        pv_spill_kw = max(0.0, p_pv_actual - pv_used_kw)
+
+        # Heuristic strategy label for explainability
+        if p_bess > 1.0:
+            if 0 <= hour < 5:
+                strategy_tag = 'charge_offpeak'
+            elif p_pv_actual > p_ev_actual:
+                strategy_tag = 'charge_pv_surplus'
+            else:
+                strategy_tag = 'charge'
+        elif p_bess < -1.0:
+            if (7 <= hour < 9) or (16 <= hour < 21):
+                strategy_tag = 'discharge_peak'
+            else:
+                strategy_tag = 'discharge'
+        else:
+            strategy_tag = 'idle_export' if p_grid < 0 else 'idle'
+
         # Log history
         self.history['time'].append(self.time_step)
+        self.history['hour'].append(hour)
+        self.history['soc_prev'].append(soc_before)
         self.history['soc'].append(self.soc)
         self.history['p_bess'].append(p_bess)
         self.history['p_grid'].append(p_grid)
-        self.history['p_pv'].append(p_pv_actual)
-        self.history['p_ev'].append(p_ev_actual)
-        self.history['cost'].append(cost)
-        self.history['hour'].append(hour)
-        
+        self.history['p_grid_plan'].append(float(mpc_step.get('P_grid', np.nan)))
+        self.history['soc_plan_next'].append(float(mpc_step.get('SOC_next', np.nan)))
+        self.history['p_pv'].append(float(p_pv_actual))
+        self.history['p_ev'].append(float(p_ev_actual))
+        self.history['pv_pred_next'].append(pv_pred_next)
+        self.history['ev_pred_next'].append(ev_pred_next)
+        self.history['pv_pred_mean'].append(float(np.mean(p_pv_pred)))
+        self.history['ev_pred_mean'].append(float(np.mean(p_ev_pred)))
+        self.history['pv_used_kw'].append(float(pv_used_kw))
+        self.history['pv_spill_kw'].append(float(pv_spill_kw))
+        self.history['price_buy'].append(price_buy)
+        self.history['price_sell'].append(price_sell)
+        self.history['price_applied'].append(price_applied)
+        self.history['strategy_tag'].append(strategy_tag)
+        self.history['mpc_success'].append(bool(full.get('success', False)))
+        self.history['mpc_message'].append(str(full.get('message', '')))
+        self.history['cost'].append(float(cost))
+
         # Increment time
         self.time_step += 1
-        
+
         return {
             'soc': self.soc,
             'p_bess': p_bess,
             'p_grid': p_grid,
             'cost': cost,
-            'hour': hour
+            'hour': hour,
+            'strategy_tag': strategy_tag,
+            'mpc_success': bool(full.get('success', False)),
         }
     
     def run_simulation(self, p_pv_series, p_ev_series):

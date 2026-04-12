@@ -106,8 +106,18 @@ pip install torch numpy pandas matplotlib scikit-learn scipy
 # Train LSTM models
 python train_models.py --model both
 
-# Run MPC simulation
+# Run MPC simulation (defaults: skip first 14 days in EV window to avoid constant-demand region;
+# PV window starts at day 0 by default; exported as 4 cases of 7 days)
 python run_simulation.py
+
+# Explicit: set total days and case size (default behavior is independent weekly cases)
+python run_simulation.py --total-days 28 --case-days 7
+
+# Optional: run a single continuous 28-day simulation, then split exports
+python run_simulation.py --total-days 28 --case-days 7 --continuous
+
+# Outputs are written under:
+#   models\cases\case_01..case_04\ (results.csv, summary.json, plots.png)
 
 # Generate visualizations
 python generate_visualizations.py

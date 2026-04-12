@@ -1,0 +1,33 @@
+{
+  "n_steps": 672,
+  "n_days": 7.0,
+  "mpc": {
+    "total_cost": 273023.18461699283,
+    "grid_import_kwh": 46112.93747318062,
+    "grid_export_kwh": 18.374522282292745,
+    "pv_generation_kwh": 12408.308359227816,
+    "ev_consumption_kwh": 58124.5,
+    "soc_min": 0.1999999985215328,
+    "soc_max": 0.899999999999989,
+    "soc_violations_steps": 19,
+    "mpc_success_rate": 0.9508928571428571
+  },
+  "baseline": {
+    "total_cost": 269713.7328898979,
+    "grid_import_kwh": 45716.19164077218,
+    "grid_export_kwh": 0.0,
+    "pv_generation_kwh": 12408.308359227816,
+    "ev_consumption_kwh": 58124.5
+  },
+  "savings": {
+    "absolute": -3309.4517270949436,
+    "percent": -1.2270238121119041
+  },
+  "strategy_tags": {
+    "charge": 244,
+    "discharge": 228,
+    "discharge_peak": 118,
+    "idle": 70,
+    "charge_offpeak": 12
+  }
+}
